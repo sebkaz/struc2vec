@@ -10,8 +10,6 @@ from utils import *
 import os
 import glob as glob_module
 
-limiteDist = 20
-
 def getDegreeListsVertices(g,vertices,calcUntilLayer):
     degreeList = {}
 

@@ -311,32 +311,99 @@ Peak memory is now bounded by one iteration's worth of walks
 ($|V| \times \texttt{walk\_length}$ integers), not all iterations combined.
 
 % -----------------------------------------------------------------------
-\section{Remaining known issues}
+\section{Additional fixes (this patch)}
 
-The following issues were identified but \emph{not} fixed in this patch, as
-they require deeper architectural changes or further discussion:
+Two further trivial issues were also resolved in this commit:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Removed \texttt{futures==3.0.5} from \texttt{requirements.txt}.}
+    \texttt{futures} was a Python~2 backport of \texttt{concurrent.futures}.
+    It is a built-in module since Python~3.2 and the package has not been
+    maintained for years.  Its presence caused a spurious installation warning
+    under Python~3.11+ and would fail under Python~3.14.
+
+  \item \textbf{Removed unused constant \texttt{limiteDist = 20}.}
+    The constant appeared at module level in \texttt{algorithms\_distances.py}
+    but was never referenced anywhere in the codebase.
+\end{itemize}
+
+% -----------------------------------------------------------------------
+\section{Unit tests}
+
+A pytest test suite was added in \texttt{tests/test\_fixes.py} (29 tests).
+The suite runs without \texttt{gensim} installed (the module is stubbed with
+\texttt{unittest.mock}) so it is usable in any environment where
+\texttt{numpy}, \texttt{scipy}, \texttt{fastdtw}, and \texttt{six} are
+available.
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Test class & What it covers \\
+\midrule
+\texttt{TestOptFlags}          & Fix 3 -- \texttt{--OPT} argparse behaviour \\
+\texttt{TestGetDegreeLists}    & Fix 7 -- BFS correctness \& non-contiguous IDs \\
+\texttt{TestGetCompactDegreeLists} & Fix 7 -- compact variant \\
+\texttt{TestRandomWalkSeeding} & Fix 4+5 -- reproducibility of walks \\
+\texttt{TestCostFunctions}     & Distance functions (\texttt{cost}, \texttt{cost\_min/max}) \\
+\texttt{TestProbMoveup}        & Layer-transition probability \\
+\texttt{TestPartition}         & \texttt{utils.partition} \\
+\texttt{TestAliasMethod}       & Alias sampling correctness \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Run with:
+\begin{lstlisting}
+pytest tests/test_fixes.py -v
+\end{lstlisting}
+
+% -----------------------------------------------------------------------
+\section{Python 3.14 compatibility}
+
+Syntax analysis and import checks confirm that \textbf{all project source
+files parse and load correctly under Python~3.14.3}.  However, the project
+cannot run end-to-end on Python~3.14 because \texttt{gensim} (any version up
+to and including 4.4.0) fails to compile its C extension
+\texttt{word2vec\_inner.c}:
+
+\begin{lstlisting}[language={}]
+gensim/models/word2vec_inner.c:9364:41:
+  error: no member named 'subarray' in 'struct _PyArray_Descr'
+\end{lstlisting}
+
+This is a gensim bug: the \texttt{\_PyArray\_Descr.subarray} field was removed
+from the public NumPy~2.0 C~API.  The fix must come from the gensim project;
+no workaround is possible within struc2vec.  All other dependencies
+(\texttt{numpy}, \texttt{scipy}, \texttt{fastdtw}, \texttt{six},
+\texttt{smart-open}) install and import successfully under Python~3.14.
+
+% -----------------------------------------------------------------------
+\section{Remaining known issues (not yet fixed)}
+
+The following three issues were identified but intentionally deferred.  They
+require more invasive changes and are tracked for a future patch.
 
 \begin{itemize}[leftmargin=*]
   \item \textbf{\texttt{consolide\_distances} is dead code.}
     \texttt{struc2vec.Graph.consolide\_distances()} is defined but never called
-    in the pipeline.  It is unclear whether it was meant to replace part of
-    \texttt{create\_distances\_network} or is simply obsolete.
+    in the pipeline.  It is unclear whether it was intended to replace part of
+    \texttt{create\_distances\_network} or is simply obsolete.  Needs
+    clarification before removal.
 
-  \item \textbf{BFS dispatched through a single-worker executor.}
+  \item \textbf{BFS dispatched through a redundant single-worker executor.}
     \texttt{preprocess\_neighbors\_with\_bfs} wraps \texttt{exec\_bfs} in a
-    one-job \texttt{ProcessPoolExecutor(max\_workers=self.workers)}, which means
-    \texttt{exec\_bfs} spawns a second pool internally.  The outer executor adds
-    overhead without benefit; calling \texttt{exec\_bfs} directly would be
-    cleaner.
+    one-job \texttt{ProcessPoolExecutor(max\_workers=self.workers)}.
+    \texttt{exec\_bfs} then spawns its own inner pool.  The outer executor
+    serves no purpose; removing it avoids the process-spawn overhead and
+    simplifies the call stack.
 
-  \item \textbf{Global \texttt{limiteDist = 20} is unused.}
-    The constant at the top of \texttt{algorithms\_distances.py} is never
-    referenced.
-
-  \item \textbf{Memory for \texttt{generate\_random\_walks} (small-graph path).}
-    The regular (non-large-graph) path still accumulates all walks in a
-    \texttt{deque} before writing.  For graphs approaching 500\,000 nodes this
-    could be significant.  Streaming writes could be applied here too.
+  \item \textbf{Memory accumulation in the small-graph random-walk path.}
+    \texttt{generate\_random\_walks} (used when $|V| \le 500\,000$) still
+    accumulates all walks in a \texttt{deque} in the main process before
+    writing to disk.  For graphs approaching the 500k threshold this can
+    consume several gigabytes.  The streaming-to-disk strategy implemented
+    for the large-graph path (Fix~8) should be applied here as well.
 \end{itemize}
 
 \end{document}
