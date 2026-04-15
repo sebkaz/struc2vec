@@ -1,0 +1,342 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{parskip}
+
+\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  backgroundcolor=\color{gray!10},
+  frame=single,
+  framerule=0pt,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  keywordstyle=\color{blue},
+  commentstyle=\color{gray},
+  stringstyle=\color{teal},
+  language=Python,
+  showstringspaces=false
+}
+
+\title{\textbf{struc2vec -- Bug Fixes and Optimizations}\\
+\large Branch: \texttt{fixes/python311-optimizations}}
+\author{Repository maintenance}
+\date{April 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% -----------------------------------------------------------------------
+\section{Overview}
+
+This document describes eight fixes applied to the \texttt{struc2vec}
+Python~3.11 port.  The issues range from a cosmetic log-message swap to a
+critical bug that silently disabled parallelism for large graphs.  They are
+presented in ascending order of severity.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{clll}
+\toprule
+\# & File & Severity & Summary \\
+\midrule
+1 & \texttt{struc2vec.py} & cosmetic   & Swapped log messages \\
+2 & \texttt{algorithms\_distances.py} & minor & \texttt{os.system("rm")} replaced \\
+3 & \texttt{main.py}      & important  & \texttt{--OPT} flags always \texttt{True} \\
+4 & \texttt{algorithms.py}& important  & Non-deterministic walk ordering \\
+5 & \texttt{algorithms.py}& important  & Unseeded RNG in worker processes \\
+6 & \texttt{algorithms.py}& minor      & \texttt{random\_walks.txt} CWD-relative \\
+7 & \texttt{algorithms\_distances.py} & critical & O($n^2$) BFS memory \\
+8 & \texttt{algorithms.py}& critical   & Large-graph executor unused \\
+\bottomrule
+\end{tabular}
+\caption{Summary of all changes.}
+\end{table}
+
+% -----------------------------------------------------------------------
+\section{Fix 1 -- Swapped log messages (cosmetic)}
+
+\textbf{File:} \texttt{src/struc2vec.py}, method \texttt{calc\_distances\_all\_vertices}.
+
+\subsection*{Problem}
+The two \texttt{logging.info} messages inside the \texttt{compactDegree} branch
+were swapped: the branch that loaded \texttt{compactDegreeList} printed
+\emph{"Recovering degreeList from disk..."} and vice versa.  The logic was
+correct; only the diagnostic output was misleading.
+
+\subsection*{Fix}
+Swapped the two strings so the message matches the variable being loaded.
+
+% -----------------------------------------------------------------------
+\section{Fix 2 -- \texttt{os.system("rm")} replaced by Python glob (minor)}
+
+\textbf{File:} \texttt{src/algorithms\_distances.py}, function
+\texttt{generate\_distances\_network}.
+
+\subsection*{Problem}
+Three calls of the form
+\begin{lstlisting}
+os.system("rm " + returnPathStruc2vec() + "/../pickles/*.pickle")
+\end{lstlisting}
+were used to delete intermediate pickle files.  This is fragile: it spawns a
+shell subprocess, relies on the \texttt{rm} binary being on \texttt{PATH}, and
+fails silently on paths containing spaces.
+
+\subsection*{Fix}
+Replaced with standard Python:
+\begin{lstlisting}
+import glob as glob_module
+for f in glob_module.glob(pattern):
+    os.remove(f)
+\end{lstlisting}
+This is portable, raises a Python exception on failure, and requires no
+subprocess.
+
+% -----------------------------------------------------------------------
+\section{Fix 3 -- \texttt{--OPT} flags always evaluate to \texttt{True} (important)}
+
+\textbf{File:} \texttt{src/main.py}, function \texttt{parse\_args}.
+
+\subsection*{Problem}
+The three optimisation flags were declared as:
+\begin{lstlisting}
+parser.add_argument('--OPT1', default=False, type=bool, ...)
+\end{lstlisting}
+\texttt{argparse} with \texttt{type=bool} passes the raw string from the
+command line to Python's \texttt{bool()} constructor.  In Python,
+\texttt{bool("False") == True} because any non-empty string is truthy.
+Consequently, \texttt{--OPT1 False} set the flag to \texttt{True}, making it
+impossible to disable the optimisations from the command line once \texttt{True}
+was assumed as default.
+
+\subsection*{Fix}
+Changed all three flags to \texttt{action='store\_true'}:
+\begin{lstlisting}
+parser.add_argument('--OPT1', default=False, action='store_true', ...)
+\end{lstlisting}
+The flag is now absent $\Rightarrow$ \texttt{False}; present $\Rightarrow$
+\texttt{True}, which is the standard argparse idiom.
+
+% -----------------------------------------------------------------------
+\section{Fix 4 -- Non-deterministic walk ordering (important)}
+
+\textbf{File:} \texttt{src/algorithms.py}, function
+\texttt{generate\_random\_walks}.
+
+\subsection*{Problem}
+Results were collected via \texttt{as\_completed(futures)}, which yields
+futures in the order in which the worker processes finish -- an inherently
+non-deterministic order that depends on OS scheduling, CPU load, and random
+walk length variance.  The file \texttt{random\_walks.txt} therefore had a
+different walk ordering on each run, even with fixed seeds, making results
+irreproducible.
+
+Additionally, the original code mutated \texttt{vertices} in-place with
+\texttt{random.shuffle(vertices)} and then submitted the same list object to
+the executor.  Because Python's \texttt{ProcessPoolExecutor} serialises
+arguments at submission time (pickle), the shuffle happened correctly, but the
+pattern was confusing and brittle.
+
+\subsection*{Fix}
+After collecting all completed futures, sort by iteration index before
+extending the walk list:
+\begin{lstlisting}
+ordered = sorted(
+    ((futures[job], job.result()) for job in as_completed(futures)),
+    key=lambda x: x[0]
+)
+for r, walk in ordered:
+    walks.extend(walk)
+\end{lstlisting}
+The shuffle now operates on a copy (\texttt{vertices[:]}) to avoid aliasing.
+
+% -----------------------------------------------------------------------
+\section{Fix 5 -- Unseeded RNG in worker processes (important)}
+
+\textbf{File:} \texttt{src/algorithms.py}, function
+\texttt{exec\_ramdom\_walks\_for\_chunck}.
+
+\subsection*{Problem}
+Worker processes forked from the main process inherit the \emph{same} PRNG
+state for \texttt{random} (stdlib) and \texttt{numpy.random}.  On Linux with
+\texttt{fork}, this means all workers start with identical states and produce
+correlated walks.  On macOS with \texttt{spawn} (the default since Python~3.8),
+the state is re-initialised to an OS-entropy seed, which is non-deterministic.
+In both cases, results are not reproducible across runs.
+
+\subsection*{Fix}
+Added an optional \texttt{seed} parameter to
+\texttt{exec\_ramdom\_walks\_for\_chunck}:
+\begin{lstlisting}
+def exec_ramdom_walks_for_chunck(..., seed=None):
+    if seed is not None:
+        random.seed(seed)
+        np.random.seed(seed)
+    ...
+\end{lstlisting}
+The caller passes \texttt{seed=walk\_iter} so each iteration receives a unique,
+deterministic seed.
+
+% -----------------------------------------------------------------------
+\section{Fix 6 -- \texttt{random\_walks.txt} path relative to CWD (minor)}
+
+\textbf{Files:} \texttt{src/algorithms.py}, \texttt{src/main.py}.
+
+\subsection*{Problem}
+Both the writer (\texttt{save\_random\_walks}) and the reader
+(\texttt{learn\_embeddings}) opened \texttt{'random\_walks.txt'} as a bare
+filename, which resolves to the current working directory.  Running
+\texttt{main.py} from a directory other than the repo root caused a
+\texttt{FileNotFoundError} in \texttt{learn\_embeddings}.
+
+\subsection*{Fix}
+Both files now define the path relative to their own source location:
+\begin{lstlisting}
+import os as _os
+_WALKS_FILE = _os.path.join(
+    _os.path.dirname(_os.path.abspath(__file__)), '..', 'random_walks.txt'
+)
+\end{lstlisting}
+This resolves to the repo root regardless of CWD.
+
+% -----------------------------------------------------------------------
+\section{Fix 7 -- O($n^2$) BFS memory for large graphs (critical)}
+
+\textbf{File:} \texttt{src/algorithms\_distances.py}, functions
+\texttt{getDegreeLists} and \texttt{getCompactDegreeLists}.
+
+\subsection*{Problem}
+Both BFS functions used an integer array as a visited marker:
+\begin{lstlisting}
+vetor_marcacao = [0] * (max(g) + 1)
+\end{lstlisting}
+This allocates a list of length $\max(\text{node\_id}) + 1$.  For a graph with
+100\,000 nodes whose IDs are dense integers in $[0, 99\,999]$, each BFS call
+allocates a 100\,000-element list.  Since BFS is called once per vertex, the
+total allocation is $O(|V|^2)$ in time and $O(|V|^2)$ in peak memory,
+i.e.\ $\approx 10^{10}$ list cells for a 100k-node graph.
+
+The problem is worse when node IDs are non-contiguous (e.g.\ a graph whose
+highest node ID is 500\,000 but only has 10\,000 nodes), because the list size
+is determined by \emph{max ID}, not \emph{number of nodes}.
+
+\subsection*{Fix}
+Replaced the array with a Python \texttt{set}:
+\begin{lstlisting}
+visited = {root}
+...
+for v in g[vertex]:
+    if v not in visited:
+        visited.add(v)
+        queue.append(v)
+        pendingDepthIncrease += 1
+\end{lstlisting}
+Set membership tests are O(1) average; the set grows to at most $|V|$
+elements.  Total memory per BFS is now O($|V|$).
+
+% -----------------------------------------------------------------------
+\section{Fix 8 -- Large-graph \texttt{ProcessPoolExecutor} unused (critical)}
+
+\textbf{File:} \texttt{src/algorithms.py}, function
+\texttt{generate\_random\_walks\_large\_graphs}.
+
+\subsection*{Problem}
+This function was intended to generate random walks for large graphs
+($> 500\,000$ nodes) using a memory-friendly strategy.  The code opened a
+\texttt{ProcessPoolExecutor}, but \emph{never submitted any jobs to it}.
+Instead, \texttt{exec\_ramdom\_walks\_for\_chunck} was called directly in a
+sequential loop:
+\begin{lstlisting}
+with ProcessPoolExecutor(max_workers=workers) as executor:
+    for walk_iter in range(num_walks):
+        random.shuffle(vertices)
+        walk = exec_ramdom_walks_for_chunck(vertices, ...)  # direct call!
+        walks.extend(walk)
+\end{lstlisting}
+Consequences:
+\begin{enumerate}
+  \item No parallelism: all iterations ran on one CPU core.
+  \item All walks accumulated in a \texttt{deque} in the main process memory
+        before being written to disk, which defeats the stated memory-saving
+        purpose of this code path.
+\end{enumerate}
+
+\subsection*{Fix}
+The function was rewritten to:
+\begin{enumerate}
+  \item Process one walk iteration at a time.
+  \item Within each iteration, partition vertices into \texttt{workers} chunks
+        and submit each chunk to the executor.
+  \item Collect results in deterministic chunk order and write them to disk
+        \emph{immediately} after each iteration -- no in-memory accumulation.
+\end{enumerate}
+
+\begin{lstlisting}
+with open(_WALKS_FILE, 'w') as f:
+    for walk_iter in range(num_walks):
+        vertices_shuffled = vertices[:]
+        random.shuffle(vertices_shuffled)
+        chunks = partition(vertices_shuffled, workers)
+
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            futures = {}
+            for i, chunk in enumerate(chunks):
+                job = executor.submit(
+                    exec_ramdom_walks_for_chunck, chunk, ...,
+                    seed=walk_iter * workers + i
+                )
+                futures[job] = i
+
+            ordered = sorted(
+                ((futures[job], job.result()) for job in as_completed(futures)),
+                key=lambda x: x[0]
+            )
+            for _, walk_chunk in ordered:
+                for walk in walk_chunk:
+                    f.write(' '.join(str(v) for v in walk) + '\n')
+\end{lstlisting}
+
+Peak memory is now bounded by one iteration's worth of walks
+($|V| \times \texttt{walk\_length}$ integers), not all iterations combined.
+
+% -----------------------------------------------------------------------
+\section{Remaining known issues}
+
+The following issues were identified but \emph{not} fixed in this patch, as
+they require deeper architectural changes or further discussion:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{\texttt{consolide\_distances} is dead code.}
+    \texttt{struc2vec.Graph.consolide\_distances()} is defined but never called
+    in the pipeline.  It is unclear whether it was meant to replace part of
+    \texttt{create\_distances\_network} or is simply obsolete.
+
+  \item \textbf{BFS dispatched through a single-worker executor.}
+    \texttt{preprocess\_neighbors\_with\_bfs} wraps \texttt{exec\_bfs} in a
+    one-job \texttt{ProcessPoolExecutor(max\_workers=self.workers)}, which means
+    \texttt{exec\_bfs} spawns a second pool internally.  The outer executor adds
+    overhead without benefit; calling \texttt{exec\_bfs} directly would be
+    cleaner.
+
+  \item \textbf{Global \texttt{limiteDist = 20} is unused.}
+    The constant at the top of \texttt{algorithms\_distances.py} is never
+    referenced.
+
+  \item \textbf{Memory for \texttt{generate\_random\_walks} (small-graph path).}
+    The regular (non-large-graph) path still accumulates all walks in a
+    \texttt{deque} before writing.  For graphs approaching 500\,000 nodes this
+    could be significant.  Streaming writes could be applied here too.
+\end{itemize}
+
+\end{document}
