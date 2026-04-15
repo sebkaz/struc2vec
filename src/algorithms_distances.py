@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from collections import defaultdict
 from utils import *
 import os
+import glob as glob_module
 
 limiteDist = 20
 
@@ -32,14 +33,13 @@ def getCompactDegreeLists(g, root, maxDegree,calcUntilLayer):
     t0 = time()
 
     listas = {}
-    vetor_marcacao = [0] * (max(g) + 1)
+    visited = {root}
 
     # Marcar s e inserir s na fila Q
     queue = deque()
     queue.append(root)
-    vetor_marcacao[root] = 1
     l = {}
-    
+
     ## Variáveis de controle de distância
     depth = 0
     pendingDepthIncrease = 0
@@ -55,10 +55,10 @@ def getCompactDegreeLists(g, root, maxDegree,calcUntilLayer):
         l[d] += 1
 
         for v in g[vertex]:
-            if(vetor_marcacao[v] == 0):
-                vetor_marcacao[v] = 1
+            if(v not in visited):
+                visited.add(v)
                 queue.append(v)
-                pendingDepthIncrease += 1    
+                pendingDepthIncrease += 1
 
         if(timeToDepthIncrease == 0):
 
@@ -88,16 +88,14 @@ def getDegreeLists(g, root, calcUntilLayer):
     t0 = time()
 
     listas = {}
-    vetor_marcacao = [0] * (max(g) + 1)
+    visited = {root}
 
     # Marcar s e inserir s na fila Q
     queue = deque()
     queue.append(root)
-    vetor_marcacao[root] = 1
-    
 
     l = deque()
-    
+
     ## Variáveis de controle de distância
     depth = 0
     pendingDepthIncrease = 0
@@ -110,10 +108,10 @@ def getDegreeLists(g, root, calcUntilLayer):
         l.append(len(g[vertex]))
 
         for v in g[vertex]:
-            if(vetor_marcacao[v] == 0):
-                vetor_marcacao[v] = 1
+            if(v not in visited):
+                visited.add(v)
                 queue.append(v)
-                pendingDepthIncrease += 1    
+                pendingDepthIncrease += 1
 
         if(timeToDepthIncrease == 0):
 
@@ -606,7 +604,8 @@ def generate_distances_network(workers):
     t0 = time()
     logging.info('Creating distance network...')
 
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/weights_distances-layer-*.pickle")
+    for f in glob_module.glob(returnPathStruc2vec()+"/../pickles/weights_distances-layer-*.pickle"):
+        os.remove(f)
     with ProcessPoolExecutor(max_workers=1) as executor:
         job = executor.submit(generate_distances_network_part1,workers)
         job.result()
@@ -615,7 +614,8 @@ def generate_distances_network(workers):
     logging.info('- Time - part 1: {}s'.format(t))
 
     t0 = time()
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/graphs-layer-*.pickle")
+    for f in glob_module.glob(returnPathStruc2vec()+"/../pickles/graphs-layer-*.pickle"):
+        os.remove(f)
     with ProcessPoolExecutor(max_workers=1) as executor:
         job = executor.submit(generate_distances_network_part2,workers)
         job.result()
@@ -627,9 +627,12 @@ def generate_distances_network(workers):
     logging.info('Transforming distances into weights...')
 
     t0 = time()
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/distances_nets_weights-layer-*.pickle")
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/alias_method_j-layer-*.pickle")
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/alias_method_q-layer-*.pickle")
+    for f in glob_module.glob(returnPathStruc2vec()+"/../pickles/distances_nets_weights-layer-*.pickle"):
+        os.remove(f)
+    for f in glob_module.glob(returnPathStruc2vec()+"/../pickles/alias_method_j-layer-*.pickle"):
+        os.remove(f)
+    for f in glob_module.glob(returnPathStruc2vec()+"/../pickles/alias_method_q-layer-*.pickle"):
+        os.remove(f)
     with ProcessPoolExecutor(max_workers=1) as executor:
         job = executor.submit(generate_distances_network_part3)
         job.result()

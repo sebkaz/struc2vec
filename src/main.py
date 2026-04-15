@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import argparse, logging
+import os
 import numpy as np
 import struc2vec
 from gensim.models import Word2Vec
@@ -9,6 +10,8 @@ from gensim.models.word2vec import LineSentence
 from time import time
 
 import graph
+
+_WALKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'random_walks.txt')
 
 logging.basicConfig(filename='struc2vec.log',filemode='w',level=logging.DEBUG,format='%(asctime)s %(message)s')
 
@@ -55,12 +58,12 @@ def parse_args():
 	parser.add_argument('--undirected', dest='undirected', action='store_false')
 	parser.set_defaults(directed=False)
 
-	parser.add_argument('--OPT1', default=False, type=bool,
+	parser.add_argument('--OPT1', default=False, action='store_true',
                       help='optimization 1')
-	parser.add_argument('--OPT2', default=False, type=bool,
+	parser.add_argument('--OPT2', default=False, action='store_true',
                       help='optimization 2')
-	parser.add_argument('--OPT3', default=False, type=bool,
-                      help='optimization 3')	
+	parser.add_argument('--OPT3', default=False, action='store_true',
+                      help='optimization 3')
 	return parser.parse_args()
 
 def read_graph():
@@ -77,7 +80,7 @@ def learn_embeddings():
 	Learn embeddings by optimizing the Skipgram objective using SGD.
 	'''
 	logging.info("Initializing creation of the representations...")
-	walks = LineSentence('random_walks.txt')
+	walks = LineSentence(_WALKS_FILE)
 	model = Word2Vec(walks, vector_size=args.dimensions, window=args.window_size, min_count=0, hs=1, sg=1, workers=args.workers, epochs=args.iter)
 	model.wv.save_word2vec_format(args.output)
 	logging.info("Representations created.")

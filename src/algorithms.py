@@ -9,6 +9,11 @@ from collections import defaultdict
 
 from utils import *
 
+# Path for random walks output file — resolved relative to this source file
+# so it is stable regardless of the working directory from which main.py is invoked.
+import os as _os
+_WALKS_FILE = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'random_walks.txt')
+
 
 def generate_parameters_random_walk(workers):
 
@@ -106,14 +111,21 @@ def exec_random_walk(graphs,alias_method_j,alias_method_q,v,walk_length,amount_n
     return path
 
 
-def exec_ramdom_walks_for_chunck(vertices,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours):
+def exec_ramdom_walks_for_chunck(vertices,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours,seed=None):
+    if seed is not None:
+        random.seed(seed)
+        np.random.seed(seed)
     walks = deque()
     for v in vertices:
         walks.append(exec_random_walk(graphs,alias_method_j,alias_method_q,v,walk_length,amount_neighbours))
     return walks
 
 def generate_random_walks_large_graphs(num_walks,walk_length,workers,vertices):
-
+    """
+    Large-graph variant: processes one iteration at a time and streams walks
+    directly to disk to avoid accumulating O(num_walks * |V| * walk_length)
+    entries in memory.  Each iteration is parallelised across `workers` chunks.
+    """
     logging.info('Loading distances_nets from disk...')
 
     graphs = restoreVariableFromDisk('distances_nets_graphs')
@@ -123,27 +135,42 @@ def generate_random_walks_large_graphs(num_walks,walk_length,workers,vertices):
 
     logging.info('Creating RWs...')
     t0 = time()
-    
-    walks = deque()
-    initialLayer = 0
 
-    parts = workers
+    chunks_base = partition(vertices, workers)
 
-    with ProcessPoolExecutor(max_workers=workers) as executor:
-
+    with open(_WALKS_FILE, 'w') as f:
         for walk_iter in range(num_walks):
-            random.shuffle(vertices)
             logging.info("Execution iteration {} ...".format(walk_iter))
-            walk = exec_ramdom_walks_for_chunck(vertices,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours)
-            walks.extend(walk)
+
+            # Re-shuffle and re-partition for each iteration
+            vertices_shuffled = vertices[:]
+            random.shuffle(vertices_shuffled)
+            chunks = partition(vertices_shuffled, workers)
+
+            with ProcessPoolExecutor(max_workers=workers) as executor:
+                futures = {}
+                for i, chunk in enumerate(chunks):
+                    job = executor.submit(
+                        exec_ramdom_walks_for_chunck,
+                        chunk, graphs, alias_method_j, alias_method_q,
+                        walk_length, amount_neighbours,
+                        seed=walk_iter * workers + i
+                    )
+                    futures[job] = i
+
+                # Collect in deterministic chunk order, write immediately
+                ordered = sorted(
+                    ((futures[job], job.result()) for job in as_completed(futures)),
+                    key=lambda x: x[0]
+                )
+                for _, walk_chunk in ordered:
+                    for walk in walk_chunk:
+                        f.write(' '.join(str(v) for v in walk) + '\n')
+
             logging.info("Iteration {} executed.".format(walk_iter))
-
-
 
     t1 = time()
     logging.info('RWs created. Time : {}m'.format((t1-t0)/60))
-    logging.info("Saving Random Walks on disk...")
-    save_random_walks(walks)
 
 def generate_random_walks(num_walks,walk_length,workers,vertices):
 
@@ -166,17 +193,15 @@ def generate_random_walks(num_walks,walk_length,workers,vertices):
     with ProcessPoolExecutor(max_workers=workers) as executor:
         futures = {}
         for walk_iter in range(num_walks):
-            random.shuffle(vertices)
-            job = executor.submit(exec_ramdom_walks_for_chunck,vertices,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours)
+            vertices_shuffled = vertices[:]
+            random.shuffle(vertices_shuffled)
+            job = executor.submit(exec_ramdom_walks_for_chunck,vertices_shuffled,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours,seed=walk_iter)
             futures[job] = walk_iter
-            #part += 1
         logging.info("Receiving results...")
-        for job in as_completed(futures):
-            walk = job.result()
-            r = futures[job]
+        ordered = sorted(((futures[job], job.result()) for job in as_completed(futures)), key=lambda x: x[0])
+        for r, walk in ordered:
             logging.info("Iteration {} executed.".format(r))
             walks.extend(walk)
-            del futures[job]
 
 
     t1 = time()
@@ -185,13 +210,9 @@ def generate_random_walks(num_walks,walk_length,workers,vertices):
     save_random_walks(walks)
 
 def save_random_walks(walks):
-    with open('random_walks.txt', 'w') as file:
+    with open(_WALKS_FILE, 'w') as file:
         for walk in walks:
-            line = ''
-            for v in walk:
-                line += str(v)+' '
-            line += '\n'
-            file.write(line)
+            file.write(' '.join(str(v) for v in walk) + '\n')
     return
 
 def prob_moveup(amount_neighbours):
