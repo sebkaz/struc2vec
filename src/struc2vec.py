@@ -17,6 +17,10 @@ class Graph():
 	def __init__(self, g, is_directed, workers, untilLayer = None):
 
 		logging.info(" - Converting graph to dict...")
+		if workers < 1:
+			raise ValueError("workers must be positive")
+		if untilLayer is not None and untilLayer < 0:
+			raise ValueError("untilLayer must be nonnegative")
 		self.G = g.gToDict()
 		logging.info("Graph converted.")
 
@@ -112,9 +116,8 @@ class Graph():
 			part = 1
 			for c in chunks:
 				logging.info("Executing part {}...".format(part))
-				list_v = []
-				for v in c:
-					list_v.append([vd for vd in list(degreeList.keys()) if vd > v])
+				# Generate candidate pairs lazily inside each worker.
+				list_v = None
 				job = executor.submit(calc_distances_all, c, list_v, degreeList,part, compactDegree = compactDegree)
 				futures[job] = part
 				part += 1

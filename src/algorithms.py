@@ -74,6 +74,10 @@ def chooseNeighbor(v,graphs,alias_method_j,alias_method_q,layer):
 
 
 def exec_random_walk(graphs,alias_method_j,alias_method_q,v,walk_length,amount_neighbours):
+    if walk_length < 1:
+        raise ValueError("walk_length must be positive")
+    if v not in graphs.get(0, {}) or not graphs[0][v]:
+        return deque([v] * walk_length)
     original_v = v
     t0 = time()
     initialLayer = 0
@@ -112,87 +116,59 @@ def exec_ramdom_walks_for_chunck(vertices,graphs,alias_method_j,alias_method_q,w
         walks.append(exec_random_walk(graphs,alias_method_j,alias_method_q,v,walk_length,amount_neighbours))
     return walks
 
-def generate_random_walks_large_graphs(num_walks,walk_length,workers,vertices):
-
-    logging.info('Loading distances_nets from disk...')
-
-    graphs = restoreVariableFromDisk('distances_nets_graphs')
-    alias_method_j = restoreVariableFromDisk('nets_weights_alias_method_j')
-    alias_method_q = restoreVariableFromDisk('nets_weights_alias_method_q')
-    amount_neighbours = restoreVariableFromDisk('amount_neighbours')
-
-    logging.info('Creating RWs...')
-    t0 = time()
-    
-    walks = deque()
-    initialLayer = 0
-
-    parts = workers
-
-    with ProcessPoolExecutor(max_workers=workers) as executor:
-
-        for walk_iter in range(num_walks):
-            random.shuffle(vertices)
-            logging.info("Execution iteration {} ...".format(walk_iter))
-            walk = exec_ramdom_walks_for_chunck(vertices,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours)
-            walks.extend(walk)
-            logging.info("Iteration {} executed.".format(walk_iter))
+def _walk_batch(task):
+    vertices, walk_length = task
+    return exec_ramdom_walks_for_chunck(vertices, *_walk_state[:3],
+                                       walk_length, _walk_state[3])
 
 
-
-    t1 = time()
-    logging.info('RWs created. Time : {}m'.format((t1-t0)/60))
-    logging.info("Saving Random Walks on disk...")
-    save_random_walks(walks)
-
-def generate_random_walks(num_walks,walk_length,workers,vertices):
-
-    logging.info('Loading distances_nets on disk...')
-
-    graphs = restoreVariableFromDisk('distances_nets_graphs')
-    alias_method_j = restoreVariableFromDisk('nets_weights_alias_method_j')
-    alias_method_q = restoreVariableFromDisk('nets_weights_alias_method_q')
-    amount_neighbours = restoreVariableFromDisk('amount_neighbours')
-
-    logging.info('Creating RWs...')
-    t0 = time()
-    
-    walks = deque()
-    initialLayer = 0
-
-    if(workers > num_walks):
-        workers = num_walks
-
-    with ProcessPoolExecutor(max_workers=workers) as executor:
-        futures = {}
-        for walk_iter in range(num_walks):
-            random.shuffle(vertices)
-            job = executor.submit(exec_ramdom_walks_for_chunck,vertices,graphs,alias_method_j,alias_method_q,walk_length,amount_neighbours)
-            futures[job] = walk_iter
-            #part += 1
-        logging.info("Receiving results...")
-        for job in as_completed(futures):
-            walk = job.result()
-            r = futures[job]
-            logging.info("Iteration {} executed.".format(r))
-            walks.extend(walk)
-            del futures[job]
+def _init_walk_worker(graphs, alias_j, alias_q, neighbours):
+    global _walk_state
+    _walk_state = (graphs, alias_j, alias_q, neighbours)
 
 
-    t1 = time()
-    logging.info('RWs created. Time: {}m'.format((t1-t0)/60))
-    logging.info("Saving Random Walks on disk...")
-    save_random_walks(walks)
+def generate_random_walks_large_graphs(num_walks, walk_length, workers, vertices):
+    """Stream walks serially, keeping only one path in memory."""
+    return generate_random_walks(num_walks, walk_length, 1, vertices)
+
+
+def generate_random_walks(num_walks, walk_length, workers, vertices):
+    """Write bounded batches; initialize graph state only once per worker."""
+    if min(num_walks, walk_length, workers) < 1:
+        raise ValueError("Walk counts, length and workers must be positive")
+    state = tuple(restoreVariableFromDisk(name) for name in (
+        'distances_nets_graphs', 'nets_weights_alias_method_j',
+        'nets_weights_alias_method_q', 'amount_neighbours'))
+    vertices = list(vertices)
+    # Bound returned paths by token count, even for unusually long walks.
+    batch_size = max(1, min(256, 65536 // walk_length))
+    with open('random_walks.txt', 'w') as output:
+        if workers == 1:
+            for _ in range(num_walks):
+                random.shuffle(vertices)
+                for vertex in vertices:
+                    walk = exec_random_walk(*state[:3], vertex, walk_length, state[3])
+                    output.write(' '.join(map(str, walk)) + '\n')
+        else:
+            with ProcessPoolExecutor(max_workers=workers, initializer=_init_walk_worker,
+                                     initargs=state) as executor:
+                for _ in range(num_walks):
+                    random.shuffle(vertices)
+                    # Submit at most workers batches, avoiding an unbounded future queue.
+                    for start in range(0, len(vertices), batch_size * workers):
+                        tasks = [(vertices[i:i + batch_size], walk_length)
+                                 for i in range(start, min(start + batch_size * workers,
+                                                          len(vertices)), batch_size)]
+                        for walks in executor.map(_walk_batch, tasks):
+                            for walk in walks:
+                                output.write(' '.join(map(str, walk)) + '\n')
+
 
 def save_random_walks(walks):
-    with open('random_walks.txt', 'w') as file:
+    with open('random_walks.txt', 'w') as output:
         for walk in walks:
-            line = ''
-            for v in walk:
-                line += str(v)+' '
-            line += '\n'
-            file.write(line)
-    return
+            output.write(' '.join(map(str, walk)) + '\n')
+
 
 def prob_moveup(amount_neighbours):
     x = math.log(amount_neighbours + math.e)

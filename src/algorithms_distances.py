@@ -32,12 +32,12 @@ def getCompactDegreeLists(g, root, maxDegree,calcUntilLayer):
     t0 = time()
 
     listas = {}
-    vetor_marcacao = [0] * (max(g) + 1)
+    vetor_marcacao = {root}
 
     # Marcar s e inserir s na fila Q
     queue = deque()
     queue.append(root)
-    vetor_marcacao[root] = 1
+    vetor_marcacao.add(root)
     l = {}
     
     ## Variáveis de controle de distância
@@ -54,9 +54,9 @@ def getCompactDegreeLists(g, root, maxDegree,calcUntilLayer):
             l[d] = 0
         l[d] += 1
 
-        for v in g[vertex]:
-            if(vetor_marcacao[v] == 0):
-                vetor_marcacao[v] = 1
+        for v in (() if depth == calcUntilLayer else g[vertex]):
+            if v not in vetor_marcacao:
+                vetor_marcacao.add(v)
                 queue.append(v)
                 pendingDepthIncrease += 1    
 
@@ -88,12 +88,12 @@ def getDegreeLists(g, root, calcUntilLayer):
     t0 = time()
 
     listas = {}
-    vetor_marcacao = [0] * (max(g) + 1)
+    vetor_marcacao = {root}
 
     # Marcar s e inserir s na fila Q
     queue = deque()
     queue.append(root)
-    vetor_marcacao[root] = 1
+    vetor_marcacao.add(root)
     
 
     l = deque()
@@ -109,9 +109,9 @@ def getDegreeLists(g, root, calcUntilLayer):
 
         l.append(len(g[vertex]))
 
-        for v in g[vertex]:
-            if(vetor_marcacao[v] == 0):
-                vetor_marcacao[v] = 1
+        for v in (() if depth == calcUntilLayer else g[vertex]):
+            if v not in vetor_marcacao:
+                vetor_marcacao.add(v)
                 queue.append(v)
                 pendingDepthIncrease += 1    
 
@@ -330,7 +330,11 @@ def calc_distances_all(vertices,list_vertices,degreeList,part, compactDegree = F
     for v1 in vertices:
         lists_v1 = degreeList[v1]
 
-        for v2 in list_vertices[cont]:
+        if list_vertices is None:
+            candidates = (candidate for candidate in degreeList if candidate > v1)
+        else:
+            candidates = list_vertices[cont]
+        for v2 in candidates:
             lists_v2 = degreeList[v2]
             
             max_layer = min(len(lists_v1),len(lists_v2))
@@ -527,6 +531,8 @@ def generate_distances_network_part3():
         for v,neighbors in graphs.items():
             e_list = deque()
             sum_w = 0.0
+            minimum = min(weights_distances.get((v, n), weights_distances.get((n, v)))
+                          for n in neighbors)
 
 
             for n in neighbors:
@@ -534,7 +540,7 @@ def generate_distances_network_part3():
                     wd = weights_distances[v,n]
                 else:
                     wd = weights_distances[n,v]
-                w = np.exp(-float(wd))
+                w = np.exp(-(float(wd) - float(minimum)))
                 e_list.append(w)
                 sum_w += w
 
@@ -602,11 +608,17 @@ def generate_distances_network_part6():
 
     return
 
+def _remove_layer_cache(prefix):
+    from pathlib import Path
+    for cache in Path(folder_pickles).glob(prefix + '*.pickle'):
+        cache.unlink()
+
+
 def generate_distances_network(workers):
     t0 = time()
     logging.info('Creating distance network...')
 
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/weights_distances-layer-*.pickle")
+    _remove_layer_cache('weights_distances-layer-')
     with ProcessPoolExecutor(max_workers=1) as executor:
         job = executor.submit(generate_distances_network_part1,workers)
         job.result()
@@ -615,7 +627,7 @@ def generate_distances_network(workers):
     logging.info('- Time - part 1: {}s'.format(t))
 
     t0 = time()
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/graphs-layer-*.pickle")
+    _remove_layer_cache('graphs-layer-')
     with ProcessPoolExecutor(max_workers=1) as executor:
         job = executor.submit(generate_distances_network_part2,workers)
         job.result()
@@ -627,9 +639,9 @@ def generate_distances_network(workers):
     logging.info('Transforming distances into weights...')
 
     t0 = time()
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/distances_nets_weights-layer-*.pickle")
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/alias_method_j-layer-*.pickle")
-    os.system("rm "+returnPathStruc2vec()+"/../pickles/alias_method_q-layer-*.pickle")
+    _remove_layer_cache('distances_nets_weights-layer-')
+    _remove_layer_cache('alias_method_j-layer-')
+    _remove_layer_cache('alias_method_q-layer-')
     with ProcessPoolExecutor(max_workers=1) as executor:
         job = executor.submit(generate_distances_network_part3)
         job.result()

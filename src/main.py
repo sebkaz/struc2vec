@@ -12,6 +12,14 @@ import graph
 
 logging.basicConfig(filename='struc2vec.log',filemode='w',level=logging.DEBUG,format='%(asctime)s %(message)s')
 
+def parse_bool(value):
+    if value.lower() in ('true', '1', 'yes'):
+        return True
+    if value.lower() in ('false', '0', 'no'):
+        return False
+    raise argparse.ArgumentTypeError("Expected true or false")
+
+
 def parse_args():
 	'''
 	Parses the struc2vec arguments.
@@ -47,19 +55,19 @@ def parse_args():
 
 	parser.add_argument('--weighted', dest='weighted', action='store_true',
 	                    help='Boolean specifying (un)weighted. Default is unweighted.')
-	parser.add_argument('--unweighted', dest='unweighted', action='store_false')
+	parser.add_argument('--unweighted', dest='weighted', action='store_false')
 	parser.set_defaults(weighted=False)
 
 	parser.add_argument('--directed', dest='directed', action='store_true',
 	                    help='Graph is (un)directed. Default is undirected.')
-	parser.add_argument('--undirected', dest='undirected', action='store_false')
+	parser.add_argument('--undirected', dest='directed', action='store_false')
 	parser.set_defaults(directed=False)
 
-	parser.add_argument('--OPT1', default=False, type=bool,
+	parser.add_argument('--OPT1', default=False, type=parse_bool,
                       help='optimization 1')
-	parser.add_argument('--OPT2', default=False, type=bool,
+	parser.add_argument('--OPT2', default=False, type=parse_bool,
                       help='optimization 2')
-	parser.add_argument('--OPT3', default=False, type=bool,
+	parser.add_argument('--OPT3', default=False, type=parse_bool,
                       help='optimization 3')	
 	return parser.parse_args()
 
@@ -68,7 +76,7 @@ def read_graph():
 	Reads the input network.
 	'''
 	logging.info(" - Loading graph...")
-	G = graph.load_edgelist(args.input,undirected=True)
+	G = graph.load_edgelist(args.input,undirected=not args.directed)
 	logging.info(" - Graph loaded.")
 	return G
 

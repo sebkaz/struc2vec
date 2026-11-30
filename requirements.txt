@@ -1,5 +1,4 @@
 fastdtw==0.3.4
-futures==3.0.5
 gensim==4.3.1
 numpy==1.25.0
 scipy==1.11.1

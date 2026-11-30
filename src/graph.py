@@ -204,17 +204,20 @@ def load_edgelist(file_, undirected=True):
   G = Graph()
   with open(file_) as f:
     for l in f:
-      if(len(l.strip().split()[:2]) > 1):
-        x, y = l.strip().split()[:2]
+      fields = l.split('#', 1)[0].split()
+      if not fields:
+        continue
+      if len(fields) > 1:
+        x, y = fields[:2]
         x = int(x)
         y = int(y)
         G[x].append(y)
+        G.setdefault(y, [])
         if undirected:
           G[y].append(x)
       else:
-        x = l.strip().split()[:2]
-        x = int(x[0])
-        G[x] = []  
+        x = int(fields[0])
+        G.setdefault(x, [])
   
   G.make_consistent()
   return G
