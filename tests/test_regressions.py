@@ -98,7 +98,8 @@ def test_lazy_all_pairs_matches_explicit(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('optimized', [False, True])
-def test_cli_embeddings_end_to_end(tmp_path, optimized):
+@pytest.mark.parametrize('workers', [1, 2])
+def test_cli_embeddings_end_to_end(tmp_path, optimized, workers):
     import shutil
     import subprocess
 
@@ -107,7 +108,7 @@ def test_cli_embeddings_end_to_end(tmp_path, optimized):
     (tmp_path / 'pickles').mkdir()
     (tmp_path / 'tiny.edgelist').write_text('1 2\n2 3\n3 1\n4\n')
     command = [sys.executable, 'src/main.py', '--input', 'tiny.edgelist',
-               '--output', 'result.emb', '--workers', '2', '--num-walks', '2',
+               '--output', 'result.emb', '--workers', str(workers), '--num-walks', '2',
                '--walk-length', '5', '--dimensions', '4', '--iter', '1']
     if optimized:
         command += ['--OPT1', 'true', '--OPT2', 'true', '--OPT3', 'true', '--until-layer', '1']
@@ -116,3 +117,91 @@ def test_cli_embeddings_end_to_end(tmp_path, optimized):
     assert lines[0] == '4 4'
     assert {int(line.split()[0]) for line in lines[1:]} == {1, 2, 3, 4}
     assert all(np.isfinite(list(map(float, line.split()[1:]))).all() for line in lines[1:])
+
+
+@pytest.mark.parametrize('size', [500000, 500001])
+def test_large_graph_does_not_disable_workers(monkeypatch, size):
+    import struc2vec
+
+    class SizedGraph(dict):
+        def __len__(self):
+            return size
+
+    model = struc2vec.Graph.__new__(struc2vec.Graph)
+    model.G = SizedGraph({1: [2], 2: [1]})
+    model.workers = 4
+    calls = []
+    monkeypatch.setattr(struc2vec, 'generate_random_walks', lambda *args: calls.append(args))
+    model.simulate_walks(3, 10)
+    assert calls == [(3, 10, 4, [1, 2])]
+
+
+def test_large_graph_compatibility_entry_preserves_workers(monkeypatch):
+    calls = []
+    monkeypatch.setattr(walks, 'generate_random_walks', lambda *args: calls.append(args))
+    walks.generate_random_walks_large_graphs(3, 10, 4, [1, 2])
+    assert calls == [(3, 10, 4, [1, 2])]
+
+
+@pytest.mark.parametrize('compact', [False, True])
+def test_parallel_bfs_matches_serial(tmp_path, monkeypatch, compact):
+    monkeypatch.setattr(utils, 'folder_pickles', str(tmp_path) + '/')
+    adjacency = {0: [1, 2], 1: [0, 2], 2: [0, 1, 3], 3: [2], 4: []}
+    name = 'compactDegreeList' if compact else 'degreeList'
+    function = distances.exec_bfs_compact if compact else distances.exec_bfs
+    function(adjacency, 1, 2)
+    expected = utils.restoreVariableFromDisk(name)
+    function(adjacency, 2, 2)
+    actual = utils.restoreVariableFromDisk(name)
+    assert expected.keys() == actual.keys()
+    for vertex in expected:
+        assert expected[vertex].keys() == actual[vertex].keys()
+        for layer in expected[vertex]:
+            np.testing.assert_array_equal(expected[vertex][layer], actual[vertex][layer])
+
+
+def test_single_worker_bfs_does_not_start_pool(tmp_path, monkeypatch):
+    monkeypatch.setattr(utils, 'folder_pickles', str(tmp_path) + '/')
+
+    def forbidden_pool(*args, **kwargs):
+        raise AssertionError('A serial BFS must not start a process pool')
+
+    monkeypatch.setattr(distances, 'ProcessPoolExecutor', forbidden_pool)
+    distances.exec_bfs_compact({1: []}, 1, 0)
+    np.testing.assert_array_equal(utils.restoreVariableFromDisk('compactDegreeList')[1][0], [[0, 1]])
+
+
+def test_import_main_does_not_open_log(tmp_path):
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, '-c',
+                    'import sys; sys.path.insert(0, sys.argv[1]); import main',
+                    str(root / 'src')], cwd=tmp_path, check=True, timeout=30)
+    assert not (tmp_path / 'struc2vec.log').exists()
+
+
+_REAL_WALK_BATCH = walks._walk_batch
+
+
+def _record_walk_process(task):
+    import os
+    (Path(os.environ['STRUC2VEC_TEST_PROBE']) / str(os.getpid())).touch()
+    return _REAL_WALK_BATCH(task)
+
+
+def test_walk_batches_execute_in_two_processes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(utils, 'folder_pickles', str(tmp_path) + '/')
+    probe = tmp_path / 'pids'
+    probe.mkdir()
+    monkeypatch.setenv('STRUC2VEC_TEST_PROBE', str(probe))
+    monkeypatch.setattr(walks, '_walk_batch', _record_walk_process)
+    state = ({0: {1: [2], 2: [1]}}, {0: {1: [0], 2: [0]}},
+             {0: {1: [1.], 2: [1.]}}, {0: {1: 0, 2: 0}})
+    for name, value in zip(('distances_nets_graphs', 'nets_weights_alias_method_j',
+                            'nets_weights_alias_method_q', 'amount_neighbours'), state):
+        utils.saveVariableOnDisk(value, name)
+    walks.generate_random_walks(1, 1000, 2, [1, 2] * 256)
+    assert len(list(probe.iterdir())) == 2
+    with open('random_walks.txt') as output:
+        assert sum(1 for _ in output) == 512

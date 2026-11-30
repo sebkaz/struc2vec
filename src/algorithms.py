@@ -105,7 +105,7 @@ def exec_random_walk(graphs,alias_method_j,alias_method_q,v,walk_length,amount_n
                     layer = layer + 1
 
     t1 = time()
-    logging.info('RW - vertex {}. Time : {}s'.format(original_v,(t1-t0)))
+    logging.debug('RW - vertex %s. Time: %ss', original_v, t1 - t0)
 
     return path
 
@@ -128,8 +128,8 @@ def _init_walk_worker(graphs, alias_j, alias_q, neighbours):
 
 
 def generate_random_walks_large_graphs(num_walks, walk_length, workers, vertices):
-    """Stream walks serially, keeping only one path in memory."""
-    return generate_random_walks(num_walks, walk_length, 1, vertices)
+    """Compatibility entry point; honor workers with bounded walk batches."""
+    return generate_random_walks(num_walks, walk_length, workers, vertices)
 
 
 def generate_random_walks(num_walks, walk_length, workers, vertices):

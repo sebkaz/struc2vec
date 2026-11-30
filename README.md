@@ -127,3 +127,54 @@ Measured on macOS, Python 3.11, using `tracemalloc` (Python allocations only):
 BFS allocation measurements exclude the already-built input graph; walk
 measurements include loading transition caches. These are stage benchmarks,
 not end-to-end embedding benchmarks or total process RSS measurements.
+
+### Process parallelism
+
+`--workers N` controls process parallelism for BFS, distances and walks, and
+Word2Vec's training workers. There is no longer a graph-size threshold that
+silently forces walks to one process. `generate_random_walks_large_graphs` remains
+available as a compatibility entry point and honors the requested worker count.
+Use `--workers 1` explicitly when minimizing copies of the transition network is
+more important than CPU parallelism.
+
+The coordinator runs in the caller instead of starting a process whose only job
+is to start more processes. Serial BFS and distance calculations skip pool
+startup. Parallel BFS initializes the graph once per worker and distributes
+several chunks per worker; all-pairs distances interleave roots to balance the
+triangular workload. OPT2 preparation reads the full degree cache once instead
+of once per partition. The network assembly and walk-parameter stages are still
+serial; removing their one-task pools reduces overhead without making them
+parallel.
+
+Logging is configured only by the CLI entry point, so spawned workers do not
+truncate the log by importing `main`. Per-root, per-pair and per-walk timings are
+available at DEBUG level rather than being written for every item by default.
+
+A reproducible comparison against commit `a30aafb`:
+
+```bash
+.venv/bin/python benchmarks/parallelism.py --nodes 2000 --walks 20 --repeats 2
+```
+
+The benchmark uses the same deterministic cycle-with-chords graph for each run,
+OPT1/2/3, depth 3, 20 walks per node of length 80, 16 dimensions and one training
+epoch. Each run has an isolated source tree and cache. Times below are means of
+two runs on macOS / Python 3.11 and cover graph loading through embedding
+training, including process startup and disk I/O, excluding initial module
+imports. Raw per-stage measurements are in
+[`benchmarks/parallelism-2000.jsonl`](benchmarks/parallelism-2000.jsonl).
+
+| Workers | Previous commit | Updated pipeline | Time reduction |
+| ---: | ---: | ---: | ---: |
+| 1 | 18.90 s | 16.79 s | 11.1% |
+| 2 | 12.78 s | 10.67 s | 16.5% |
+| 4 | 10.79 s | 8.03 s | 25.6% |
+
+On this workload, four workers run the updated pipeline about 2.09 times as fast
+as one worker. This is not linear scaling: pool startup, serialization and serial
+stages remain. In particular, the shallow BFS in this benchmark is faster with
+one worker than with four because each individual traversal is inexpensive.
+These measurements do not constitute an end-to-end test of a 500,000-node graph.
+The threshold regression test checks dispatch at 500,000 and 500,001 vertices;
+a separate integration test records process IDs to confirm that walk batches
+actually execute in two worker processes.

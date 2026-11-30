@@ -34,31 +34,15 @@ class Graph():
 
 
 	def preprocess_neighbors_with_bfs(self):
+		exec_bfs(self.G,self.workers,self.calcUntilLayer)
 
-		with ProcessPoolExecutor(max_workers=self.workers) as executor:
-			job = executor.submit(exec_bfs,self.G,self.workers,self.calcUntilLayer)
-			
-			job.result()
-
-		return
 
 	def preprocess_neighbors_with_bfs_compact(self):
+		exec_bfs_compact(self.G,self.workers,self.calcUntilLayer)
 
-		with ProcessPoolExecutor(max_workers=self.workers) as executor:
-			job = executor.submit(exec_bfs_compact,self.G,self.workers,self.calcUntilLayer)
-			
-			job.result()
-
-		return
 
 	def preprocess_degree_lists(self):
-
-		with ProcessPoolExecutor(max_workers=self.workers) as executor:
-			job = executor.submit(preprocess_degreeLists)
-			
-			job.result()
-
-		return
+		preprocess_degreeLists()
 
 
 	def create_vectors(self):
@@ -107,7 +91,11 @@ class Graph():
 		    degreeList = restoreVariableFromDisk('degreeList')
 
 		parts = self.workers
-		chunks = partition(vertices,parts)
+		# Interleave roots to balance the triangular all-pairs workload.
+		chunks = [vertices[index::parts] for index in range(parts)]
+		if self.workers == 1:
+			calc_distances_all(vertices, None, degreeList, 1, compactDegree=compactDegree)
+			return
 
 		t0 = time()
 
@@ -154,17 +142,17 @@ class Graph():
 		parts = self.workers
 		chunks = partition(vertices,parts)
 
-		with ProcessPoolExecutor(max_workers = 1) as executor:
+		logging.info("Split degree List...")
+		degree_list = restoreVariableFromDisk('compactDegreeList' if compactDegree else 'degreeList')
+		degrees = restoreVariableFromDisk('degrees_vector')
+		for part, c in enumerate(chunks, 1):
+			splitDegreeList(part, c, G, compactDegree, degree_list, degrees)
+		del degree_list, degrees
 
-			logging.info("Split degree List...")
-			part = 1
-			for c in chunks:
-				job = executor.submit(splitDegreeList,part,c,G,compactDegree)
-				job.result()
-				logging.info("degreeList {} completed.".format(part))
-				part += 1
+		if self.workers == 1:
+			calc_distances(1, compactDegree=compactDegree)
+			return
 
-		
 		with ProcessPoolExecutor(max_workers = self.workers) as executor:
 
 			part = 1
@@ -199,50 +187,13 @@ class Graph():
 
 
 	def create_distances_network(self):
+		generate_distances_network(self.workers)
 
-		with ProcessPoolExecutor(max_workers=1) as executor:
-			job = executor.submit(generate_distances_network,self.workers)
-
-			job.result()
-
-		return
 
 	def preprocess_parameters_random_walk(self):
-
-		with ProcessPoolExecutor(max_workers=1) as executor:
-			job = executor.submit(generate_parameters_random_walk,self.workers)
-
-			job.result()
-
-		return
+		generate_parameters_random_walk(self.workers)
 
 
-	def simulate_walks(self,num_walks,walk_length):
-
-		# for large graphs, it is serially executed, because of memory use.
-		if(len(self.G) > 500000):
-
-			with ProcessPoolExecutor(max_workers=1) as executor:
-				job = executor.submit(generate_random_walks_large_graphs,num_walks,walk_length,self.workers,list(self.G.keys()))
-
-				job.result()
-
-		else:
-
-			with ProcessPoolExecutor(max_workers=1) as executor:
-				job = executor.submit(generate_random_walks,num_walks,walk_length,self.workers,list(self.G.keys()))
-
-				job.result()
-
-
-		return	
-
-
-
-
-
-		
-
-      	
-
-
+	def simulate_walks(self, num_walks, walk_length):
+		# Bounded batches support parallel walks at every graph size.
+		generate_random_walks(num_walks, walk_length, self.workers, list(self.G))

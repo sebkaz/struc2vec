@@ -10,7 +10,6 @@ from time import time
 
 import graph
 
-logging.basicConfig(filename='struc2vec.log',filemode='w',level=logging.DEBUG,format='%(asctime)s %(message)s')
 
 def parse_bool(value):
     if value.lower() in ('true', '1', 'yes'):
@@ -132,6 +131,8 @@ def main(args):
 
 
 if __name__ == "__main__":
+	logging.basicConfig(filename='struc2vec.log', filemode='w', level=logging.INFO,
+	                    format='%(asctime)s %(process)d %(message)s')
 	args = parse_args()
 	main(args)
 

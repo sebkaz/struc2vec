@@ -79,7 +79,7 @@ def getCompactDegreeLists(g, root, maxDegree,calcUntilLayer):
 
 
     t1 = time()
-    logging.info('BFS vertex {}. Time: {}s'.format(root,(t1-t0)))
+    logging.debug('BFS vertex %s. Time: %ss', root, t1 - t0)
 
     return listas
 
@@ -131,7 +131,7 @@ def getDegreeLists(g, root, calcUntilLayer):
 
 
     t1 = time()
-    logging.info('BFS vertex {}. Time: {}s'.format(root,(t1-t0)))
+    logging.debug('BFS vertex %s. Time: %ss', root, t1 - t0)
 
 
     return listas
@@ -256,16 +256,11 @@ def get_vertices(v,degree_v,degrees,a_vertices):
     return list(vertices)
 
 
-def splitDegreeList(part,c,G,compactDegree):
-    if(compactDegree):
-        logging.info("Recovering compactDegreeList from disk...")
-        degreeList = restoreVariableFromDisk('compactDegreeList')
-    else:
-        logging.info("Recovering degreeList from disk...")
-        degreeList = restoreVariableFromDisk('degreeList')
-
-    logging.info("Recovering degree vector from disk...")
-    degrees = restoreVariableFromDisk('degrees_vector')
+def splitDegreeList(part, c, G, compactDegree, degreeList=None, degrees=None):
+    if degreeList is None:
+        degreeList = restoreVariableFromDisk('compactDegreeList' if compactDegree else 'degreeList')
+    if degrees is None:
+        degrees = restoreVariableFromDisk('degrees_vector')
 
     degreeListsSelected = {}
     vertices = {}
@@ -310,7 +305,7 @@ def calc_distances(part, compactDegree = False):
                 distances[v1,v2][layer] = dist
 
             t11 = time()
-            logging.info('fastDTW between vertices ({}, {}). Time: {}s'.format(v1,v2,(t11-t00)))
+            logging.debug('fastDTW between vertices (%s, %s). Time: %ss', v1, v2, t11 - t00)
 
 
     preprocess_consolides_distances(distances)
@@ -397,74 +392,44 @@ def preprocess_consolides_distances(distances, startLayer = 1):
     logging.info('Distances consolidated.')
 
 
-def exec_bfs_compact(G,workers,calcUntilLayer):
-
-    futures = {}
-    degreeList = {}
-
-    t0 = time()
-    vertices = list(G.keys())
-    parts = workers
-    chunks = partition(vertices,parts)
-
-    logging.info('Capturing larger degree...')
-    maxDegree = 0
-    for v in vertices:
-        if(len(G[v]) > maxDegree):
-            maxDegree = len(G[v])
-    logging.info('Larger degree captured')
-
-    with ProcessPoolExecutor(max_workers=workers) as executor:
-
-        part = 1
-        for c in chunks:
-            job = executor.submit(getCompactDegreeListsVertices,G,c,maxDegree,calcUntilLayer)
-            futures[job] = part
-            part += 1
-
-        for job in as_completed(futures):
-            dl = job.result()
-            v = futures[job]
-            degreeList.update(dl)
-
-    logging.info("Saving degreeList on disk...")
-    saveVariableOnDisk(degreeList,'compactDegreeList')
-    t1 = time()
-    logging.info('Execution time - BFS: {}m'.format((t1-t0)/60))
+def _init_bfs_worker(adjacency, compact, until_layer):
+    global _bfs_state
+    _bfs_state = adjacency, compact, until_layer
 
 
-    return
-
-def exec_bfs(G,workers,calcUntilLayer):
-
-    futures = {}
-    degreeList = {}
-
-    t0 = time()
-    vertices = list(G.keys())
-    parts = workers
-    chunks = partition(vertices,parts)
-
-    with ProcessPoolExecutor(max_workers=workers) as executor:
-
-        part = 1
-        for c in chunks:
-            job = executor.submit(getDegreeListsVertices,G,c,calcUntilLayer)
-            futures[job] = part
-            part += 1
-
-        for job in as_completed(futures):
-            dl = job.result()
-            v = futures[job]
-            degreeList.update(dl)
-
-    logging.info("Saving degreeList on disk...")
-    saveVariableOnDisk(degreeList,'degreeList')
-    t1 = time()
-    logging.info('Execution time - BFS: {}m'.format((t1-t0)/60))
+def _bfs_batch(vertices):
+    adjacency, compact, until_layer = _bfs_state
+    if compact:
+        return getCompactDegreeListsVertices(adjacency, vertices, 0, until_layer)
+    return getDegreeListsVertices(adjacency, vertices, until_layer)
 
 
-    return
+def _run_bfs(adjacency, workers, until_layer, compact):
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    vertices = list(adjacency)
+    degree_lists = {}
+    if workers == 1 or not vertices:
+        if compact:
+            degree_lists = getCompactDegreeListsVertices(adjacency, vertices, 0, until_layer)
+        else:
+            degree_lists = getDegreeListsVertices(adjacency, vertices, until_layer)
+    else:
+        # Several tasks per worker reduce imbalance between graph components.
+        tasks = [chunk for chunk in partition(vertices, min(len(vertices), workers * 4)) if chunk]
+        with ProcessPoolExecutor(max_workers=workers, initializer=_init_bfs_worker,
+                                 initargs=(adjacency, compact, until_layer)) as executor:
+            for result in executor.map(_bfs_batch, tasks):
+                degree_lists.update(result)
+    saveVariableOnDisk(degree_lists, 'compactDegreeList' if compact else 'degreeList')
+
+
+def exec_bfs_compact(G, workers, calcUntilLayer):
+    return _run_bfs(G, workers, calcUntilLayer, True)
+
+
+def exec_bfs(G, workers, calcUntilLayer):
+    return _run_bfs(G, workers, calcUntilLayer, False)
 
 
 def generate_distances_network_part1(workers):
@@ -619,18 +584,14 @@ def generate_distances_network(workers):
     logging.info('Creating distance network...')
 
     _remove_layer_cache('weights_distances-layer-')
-    with ProcessPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(generate_distances_network_part1,workers)
-        job.result()
+    generate_distances_network_part1(workers)
     t1 = time()
     t = t1-t0
     logging.info('- Time - part 1: {}s'.format(t))
 
     t0 = time()
     _remove_layer_cache('graphs-layer-')
-    with ProcessPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(generate_distances_network_part2,workers)
-        job.result()
+    generate_distances_network_part2(workers)
     t1 = time()
     t = t1-t0
     logging.info('- Time - part 2: {}s'.format(t))
@@ -642,33 +603,25 @@ def generate_distances_network(workers):
     _remove_layer_cache('distances_nets_weights-layer-')
     _remove_layer_cache('alias_method_j-layer-')
     _remove_layer_cache('alias_method_q-layer-')
-    with ProcessPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(generate_distances_network_part3)
-        job.result()
+    generate_distances_network_part3()
     t1 = time()
     t = t1-t0
     logging.info('- Time - part 3: {}s'.format(t))
 
     t0 = time()
-    with ProcessPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(generate_distances_network_part4)
-        job.result()
+    generate_distances_network_part4()
     t1 = time()
     t = t1-t0
     logging.info('- Time - part 4: {}s'.format(t))
 
     t0 = time()
-    with ProcessPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(generate_distances_network_part5)
-        job.result()
+    generate_distances_network_part5()
     t1 = time()
     t = t1-t0
     logging.info('- Time - part 5: {}s'.format(t))
 
     t0 = time()
-    with ProcessPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(generate_distances_network_part6)
-        job.result()
+    generate_distances_network_part6()
     t1 = time()
     t = t1-t0
     logging.info('- Time - part 6: {}s'.format(t))
